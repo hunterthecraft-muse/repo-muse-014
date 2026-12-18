@@ -1,0 +1,73 @@
+name: Build e Release do Humanos
+
+# Compila o jar combinado (desktop + Android) e anexa na release.
+# Rodar manualmente em Actions > Build e Release do Humanos > Run workflow,
+# ou empurrar uma tag v* para criar a release dela.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag da release que recebe o jar"
+        required: true
+        default: "Alpha-v0.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decodificar sprites (base64 -> PNG)
+        run: |
+          find assets-base64 -name '*.png.b64' | while read f; do
+            out="assets/${f#assets-base64/}"
+            out="${out%.b64}"
+            mkdir -p "$(dirname "$out")"
+            base64 -d "$f" > "$out"
+          done
+          find assets/sprites -name '*.png' | wc -l
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.7.0"
+
+      - name: Colocar o d8 no PATH
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          echo "build-tools: $BT"
+          echo "$BT" >> "$GITHUB_PATH"
+
+      - name: Compilar jar combinado
+        run: gradle deploy --stacktrace
+
+      - name: Conferir o jar
+        run: |
+          ls -lh build/libs/
+          unzip -l build/libs/humanos.jar | grep -E 'classes.dex|mod.hjson|spawnador'
+
+      - name: Anexar o jar na release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/libs/humanos.jar --clobber
+          else
+            gh release create "$TAG" build/libs/humanos.jar \
+              --title "Humanos $TAG [v160]" \
+              --notes "Jar combinado desktop + Android do mod Humanos. Requer Mindustry v160 ou mais novo."
+          fi
+          gh release view "$TAG"
